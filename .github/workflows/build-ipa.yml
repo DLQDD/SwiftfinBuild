@@ -1,4 +1,4 @@
-name: Swiftfin 1.7.2 unsigned IPA
+name: Swiftfin unsigned IPA (Xcode 26)
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ on:
       ref:
         description: "jellyfin/Swiftfin tag/commit"
         required: false
-        default: "1.7.2"
+        default: "1.3"
       xcode:
         description: "Xcode app dir name (blank = newest available 27.x then 26.x)"
         required: false
@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: swiftfin-172-ipa
+  group: swiftfin-ipa-${{ inputs.ref || '1.3' }}
   cancel-in-progress: false
 
 jobs:
@@ -28,7 +28,7 @@ jobs:
     runs-on: ${{ inputs.runner || 'macos-latest' }}
     timeout-minutes: 350
     env:
-      REF: ${{ inputs.ref || '1.7.2' }}
+      REF: ${{ inputs.ref || '1.3' }}
     steps:
       - name: Clone Swiftfin
         shell: bash
@@ -63,6 +63,40 @@ jobs:
           fi
           xcodebuild -version
 
+      - name: Fetch Carthage binary frameworks (VLCKit)
+        if: hashFiles('repo/Cartfile') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p repo/Carthage/Build
+          while read -r w url op ver; do
+            [ "$w" = "binary" ] || continue
+            [ "$op" = "==" ] || continue
+            url="${url%\"}"; url="${url#\"}"
+            case "$url" in *TVVLCKit*) echo "skip tvOS spec $url"; continue;; esac
+            echo "spec $url == $ver"
+            json=$(curl -sS --retry 3 --max-time 120 "$url")
+            real=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.argv[2], ""))' "$json" "$ver")
+            echo "resolved url: $real"
+            [ -n "$real" ] || { echo "no url for $ver"; exit 1; }
+            rm -rf /tmp/xc && mkdir -p /tmp/xc
+            case "$real" in
+              *.tar.xz|*.txz)
+                curl -sSL --retry 3 --max-time 1800 -o /tmp/vlc.tar.xz "$real"
+                tar -xJf /tmp/vlc.tar.xz -C /tmp/xc
+                ;;
+              *)
+                curl -sSL --retry 3 --max-time 1800 -o /tmp/vlc.zip "$real"
+                unzip -q /tmp/vlc.zip -d /tmp/xc
+                ;;
+            esac
+            find /tmp/xc -maxdepth 3 -name '*.xcframework' -print
+            for x in $(find /tmp/xc -maxdepth 3 -name '*.xcframework'); do
+              cp -R "$x" "repo/Carthage/Build/$(basename "$x")"
+            done
+          done < repo/Cartfile
+          ls -la repo/Carthage/Build
+
       - name: Restore Swift packages
         id: sp-cache
         uses: actions/cache/restore@v4
@@ -87,10 +121,10 @@ jobs:
           path: dd/SourcePackages
           key: ${{ steps.sp-cache.outputs.cache-primary-key }}
 
-      - name: Patch MediaAccessibilityKit for Xcode 26 compiler
+      - name: Patch sources for Xcode 26 toolchain
         shell: bash
         run: |
-          echo aW1wb3J0IG9zCmltcG9ydCBwYXRobGliCmltcG9ydCByZQoKQkFTRSA9IHBhdGhsaWIuUGF0aCgiZGQvU291cmNlUGFja2FnZXMvY2hlY2tvdXRzIikKCgpkZWYgcGF0Y2hfZmlsZShyZWwsIG9sZCwgbmV3LCBhbHJlYWR5X21hcmtlcj1Ob25lKToKICAgIHAgPSBCQVNFIC8gcmVsCiAgICBpZiBub3QgcC5leGlzdHMoKToKICAgICAgICBwcmludCgiTUlTU0lORzoiLCByZWwpCiAgICAgICAgcmV0dXJuCiAgICB0cnk6CiAgICAgICAgb3MuY2htb2QocC5wYXJlbnQsIDBvNzU1KQogICAgICAgIG9zLmNobW9kKHAsIDBvNjQ0KQogICAgZXhjZXB0IE9TRXJyb3IgYXMgZToKICAgICAgICBwcmludCgiY2htb2Qgd2FybjoiLCBlKQogICAgdCA9IHAucmVhZF90ZXh0KCkKICAgIGlmIG9sZCBpbiB0OgogICAgICAgIHAud3JpdGVfdGV4dCh0LnJlcGxhY2Uob2xkLCBuZXcsIDEpKQogICAgICAgIHByaW50KCJwYXRjaGVkOiIsIHJlbCkKICAgIGVsaWYgYWxyZWFkeV9tYXJrZXIgYW5kIGFscmVhZHlfbWFya2VyIGluIHQ6CiAgICAgICAgcHJpbnQoImFscmVhZHkgcGF0Y2hlZDoiLCByZWwpCiAgICBlbHNlOgogICAgICAgIHByaW50KCJQQVRURVJOIE5PVCBGT1VORDoiLCByZWwpCiAgICAgICAgcHJpbnQodFs6MTUwMF0pCgoKIyAxKSBNZWRpYUFjY2Vzc2liaWxpdHlLaXQgMC40LjAg4oCUIFN3aWZ0IDYgc3RyaWN0IGNvbmN1cnJlbmN5OiBjYXB0dXJlIG9mIE11dGV4IGluIEBNYWluQWN0b3IgVGFzawpwYXRjaF9maWxlKAogICAgIk1lZGlhQWNjZXNzaWJpbGl0eUtpdC9Tb3VyY2VzL01lZGlhQWNjZXNzaWJpbGl0eUtpdC9QcmVmZXJlbmNlVXBkYXRlcy5zd2lmdCIsCiAgICAnJycgICAgICAgIG9ic2VydmF0aW9uLndpdGhMb2NrIHsgdG9rZW4gaW4KICAgICAgICAgICAgdG9rZW4gPSBjZW50ZXIuYWRkT2JzZXJ2ZXIoZm9yTmFtZTogbmFtZSwgb2JqZWN0OiBuaWwsIHF1ZXVlOiBuaWwpIHsgXyBpbgogICAgICAgICAgICAgICAgVGFzayB7IEBNYWluQWN0b3IgaW4KICAgICAgICAgICAgICAgICAgICBndWFyZCBvYnNlcnZhdGlvbi53aXRoTG9jayh7ICQwICE9IG5pbCB9KSBlbHNlIHsgcmV0dXJuIH0KICAgICAgICAgICAgICAgICAgICBjb250aW51YXRpb24ueWllbGQocmVhZCgpKQogICAgICAgICAgICAgICAgfQogICAgICAgICAgICB9CiAgICAgICAgfScnJywKICAgICcnJyAgICAgICAgbGV0IGlzQWN0aXZlOiBAU2VuZGFibGUgKCkgLT4gQm9vbCA9IHsgb2JzZXJ2YXRpb24ud2l0aExvY2sgeyAkMCAhPSBuaWwgfSB9CiAgICAgICAgb2JzZXJ2YXRpb24ud2l0aExvY2sgeyB0b2tlbiBpbgogICAgICAgICAgICB0b2tlbiA9IGNlbnRlci5hZGRPYnNlcnZlcihmb3JOYW1lOiBuYW1lLCBvYmplY3Q6IG5pbCwgcXVldWU6IG5pbCkgeyBfIGluCiAgICAgICAgICAgICAgICBUYXNrIHsgQE1haW5BY3RvciBpbgogICAgICAgICAgICAgICAgICAgIGd1YXJkIGlzQWN0aXZlKCkgZWxzZSB7IHJldHVybiB9CiAgICAgICAgICAgICAgICAgICAgY29udGludWF0aW9uLnlpZWxkKHJlYWQoKSkKICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgfQogICAgICAgIH0nJycsCiAgICBhbHJlYWR5X21hcmtlcj0ibGV0IGlzQWN0aXZlOiBAU2VuZGFibGUgKCkgLT4gQm9vbCIsCikKCiMgMikgamVsbHlmaW4tc2RrLXN3aWZ0IDMuNC4wIOKAlCBYY29kZSAyNi42IC8gU3dpZnQgNi4zOiBgYW55IEVycm9yP2AgbXVzdCBiZSB3cml0dGVuIGAoYW55IEVycm9yKT9gCnBhdGNoX2ZpbGUoCiAgICAiamVsbHlmaW4tc2RrLXN3aWZ0L1NvdXJjZXMvSmVsbHlmaW5Tb2NrZXQvSmVsbHlmaW5Tb2NrZXQuc3dpZnQiLAogICAgInZhciBsYXN0RXJyb3I6IGFueSBFcnJvcj8iLAogICAgInZhciBsYXN0RXJyb3I6IChhbnkgRXJyb3IpPyIsCiAgICBhbHJlYWR5X21hcmtlcj0idmFyIGxhc3RFcnJvcjogKGFueSBFcnJvcik/IiwKKQoKCiMgMykgU3dpZnRmaW4gcmVwbyBzb3VyY2UgZml4ZXMgZm9yIGJ1aWxkaW5nIHdpdGggWGNvZGUgMjYuNiAvIGlPUyAyNi41IFNESwpyZXBvID0gcGF0aGxpYi5QYXRoKCJyZXBvIikKCiMgM2EpIGBhbnkgWD9gIC0+IGAoYW55IFgpP2AgKFN3aWZ0IDYuMyBpbiBYY29kZSAyNi42IHJlcXVpcmVzIHBhcmVudGhlc2VzKQpwYXQgPSByZS5jb21waWxlKHIiXGJhbnkgKFtBLVphLXpfXVtcdy5dKig/OjxbXjw+XG5dKj4pPylcPyIpCm5fdG90YWwgPSAwCmZvciBwIGluIHJlcG8ucmdsb2IoIiouc3dpZnQiKToKICAgIHQgPSBwLnJlYWRfdGV4dCgpCiAgICBudCwgbiA9IHBhdC5zdWJuKHIiKGFueSBcMSk/IiwgdCkKICAgIGlmIG46CiAgICAgICAgcC53cml0ZV90ZXh0KG50KQogICAgICAgIG5fdG90YWwgKz0gbgpwcmludCgiYW55LW9wdGlvbmFsIGZpeGVkOiIsIG5fdG90YWwpCgojIDNiKSBgc29tZSBQP2AgaW4gcGFyYW1ldGVyIHBvc2l0aW9uIGlzIHJlamVjdGVkIGJ5IFN3aWZ0IDYuMyB3aGVuIFAgaXMgbm90IGNsYXNzLWJvdW5kCmx0ID0gcmVwbyAvICJTd2lmdGZpbi9Db21wb25lbnRzL0xpc3RUaXRsZVNlY3Rpb24uc3dpZnQiCmlmIGx0LmV4aXN0cygpOgogICAgdCA9IGx0LnJlYWRfdGV4dCgpCiAgICBuID0gdC5jb3VudCgiZGVzY3JpcHRpb246IHNvbWUgV2l0aFRleHQ/ID0gbmlsIikKICAgIGx0LndyaXRlX3RleHQodC5yZXBsYWNlKCJkZXNjcmlwdGlvbjogc29tZSBXaXRoVGV4dD8gPSBuaWwiLCAiZGVzY3JpcHRpb246IChhbnkgV2l0aFRleHQpPyA9IG5pbCIpKQogICAgcHJpbnQoIkxpc3RUaXRsZVNlY3Rpb24gc29tZSBXaXRoVGV4dD8gZml4ZWQ6IiwgbikKCnNlcSA9IHJlcG8gLyAiU2hhcmVkL0V4dGVuc2lvbnMvU2VxdWVuY2Uuc3dpZnQiCmlmIHNlcS5leGlzdHMoKToKICAgIHQgPSBzZXEucmVhZF90ZXh0KCkKICAgIHQgPSB0LnJlcGxhY2UoCiAgICAgICAgImZ1bmMgY29tcGFjdGVkKHVzaW5nIGtleVBhdGg6IEtleVBhdGg8RWxlbWVudCwgc29tZSBBbnk/PikgLT4gW0VsZW1lbnRdIHsiLAogICAgICAgICJmdW5jIGNvbXBhY3RlZDxWYWx1ZT4odXNpbmcga2V5UGF0aDogS2V5UGF0aDxFbGVtZW50LCBWYWx1ZT8+KSAtPiBbRWxlbWVudF0geyIsCiAgICApCiAgICB0ID0gdC5yZXBsYWNlKAogICAgICAgICJmdW5jIHNvcnRlZCh1c2luZyBrZXlQYXRoOiBLZXlQYXRoPEVsZW1lbnQsIHNvbWUgQ29tcGFyYWJsZT8+KSAtPiBbRWxlbWVudF0geyIsCiAgICAgICAgImZ1bmMgc29ydGVkPFZhbHVlOiBDb21wYXJhYmxlPih1c2luZyBrZXlQYXRoOiBLZXlQYXRoPEVsZW1lbnQsIFZhbHVlPz4pIC0+IFtFbGVtZW50XSB7IiwKICAgICkKICAgIHNlcS53cml0ZV90ZXh0KHQpCiAgICBwcmludCgiU2VxdWVuY2Uuc3dpZnQgcGF0Y2hlZCIpCgojIDNjKSByZXNlcnZlZFJlZ2lvbnMoa2luZDopIGlzIGFuIGlPUyAyNy4xIFNESyBBUEk7IHNoaW0gaXQgZm9yIHRoZSBYY29kZSAyNiBTREsgYnVpbGQKbHYgPSByZXBvIC8gIlNoYXJlZC9WaWV3cy9WaWRlb1BsYXllci9Db250YWluZXIvVmlkZW9QbGF5ZXIrTGF5b3V0Vmlldy5zd2lmdCIKaWYgbHYuZXhpc3RzKCk6CiAgICB0ID0gbHYucmVhZF90ZXh0KCkKICAgIG9sZCA9ICJkaXZpc2lvbkZyYW1lcyA9IHJlc2VydmVkUmVnaW9ucyhraW5kOiAuZGl2aXNpb24pLm1hcChcXC5mcmFtZSkiCiAgICBpZiBvbGQgaW4gdDoKICAgICAgICBsdi53cml0ZV90ZXh0KHQucmVwbGFjZShvbGQsICJkaXZpc2lvbkZyYW1lcyA9IFtdIC8vIHNoaW06IHJlc2VydmVkUmVnaW9ucyhraW5kOikgbmVlZHMgaU9TIDI3LjEgU0RLIikpCiAgICAgICAgcHJpbnQoInBhdGNoZWQ6IFZpZGVvUGxheWVyK0xheW91dFZpZXcuc3dpZnQiKQogICAgZWxzZToKICAgICAgICBwcmludCgiYWxyZWFkeSBwYXRjaGVkIG9yIG1pc3Npbmc6IExheW91dFZpZXciKQoKIyAzZCkgQENvbnRlbnRCdWlsZGVyOiBTd2lmdFVJIHJlc3VsdCBidWlsZGVyIG5ldyBpbiB0aGUgaU9TIDI3IFNESzsgcHJvdmlkZSBhCiMgVmlld0J1aWxkZXItZXF1aXZhbGVudCwgcHVibGljIHNoaW0gKHVzZWQgZnJvbSBAaW5saW5hYmxlIGNvZGUpIHNvIHRoZSBhcHAKIyBjb21waWxlcyB3aXRoIHRoZSBpT1MgMjYgU0RLLgpjYiA9IHJlcG8gLyAiU2hhcmVkL09iamVjdHMvQ29udGVudEJ1aWxkZXIuc3dpZnQiCmNiLndyaXRlX3RleHQoJycnLy8KLy8gQ29udGVudEJ1aWxkZXIg4oCUIGNvbXBhdGliaWxpdHkgc2hpbSBmb3IgYnVpbGRpbmcgd2l0aCB0aGUgaU9TIDI2IFNESy4KLy8KCmltcG9ydCBTd2lmdFVJCgpwdWJsaWMgZW51bSBfQ0JDb25kaXRpb25hbENvbnRlbnQ8VHJ1ZUNvbnRlbnQ6IFZpZXcsIEZhbHNlQ29udGVudDogVmlldz46IFZpZXcgewoKICAgIGNhc2UgZmlyc3QoVHJ1ZUNvbnRlbnQpCiAgICBjYXNlIHNlY29uZChGYWxzZUNvbnRlbnQpCgogICAgcHVibGljIHZhciBib2R5OiBzb21lIFZpZXcgewogICAgICAgIHN3aXRjaCBzZWxmIHsKICAgICAgICBjYXNlIGxldCAuZmlyc3QoY29udGVudCk6CiAgICAgICAgICAgIGNvbnRlbnQKICAgICAgICBjYXNlIGxldCAuc2Vjb25kKGNvbnRlbnQpOgogICAgICAgICAgICBjb250ZW50CiAgICAgICAgfQogICAgfQp9CgpAcmVzdWx0QnVpbGRlcgpwdWJsaWMgc3RydWN0IENvbnRlbnRCdWlsZGVyIHsKCiAgICBwdWJsaWMgc3RhdGljIGZ1bmMgYnVpbGRCbG9jaygpIC0+IEVtcHR5VmlldyB7CiAgICAgICAgRW1wdHlWaWV3KCkKICAgIH0KCiAgICBwdWJsaWMgc3RhdGljIGZ1bmMgYnVpbGRCbG9jazxDb250ZW50OiBWaWV3PihfIGNvbnRlbnQ6IENvbnRlbnQpIC0+IENvbnRlbnQgewogICAgICAgIGNvbnRlbnQKICAgIH0KCiAgICBwdWJsaWMgc3RhdGljIGZ1bmMgYnVpbGRCbG9jazxlYWNoIENvbnRlbnQ6IFZpZXc+KF8gY29udGVudDogcmVwZWF0IGVhY2ggQ29udGVudCkgLT4gVHVwbGVWaWV3PChyZXBlYXQgZWFjaCBDb250ZW50KT4gewogICAgICAgIFR1cGxlVmlldygocmVwZWF0IGVhY2ggY29udGVudCkpCiAgICB9CgogICAgcHVibGljIHN0YXRpYyBmdW5jIGJ1aWxkRXhwcmVzc2lvbjxDb250ZW50OiBWaWV3PihfIGV4cHJlc3Npb246IENvbnRlbnQpIC0+IENvbnRlbnQgewogICAgICAgIGV4cHJlc3Npb24KICAgIH0KCiAgICBwdWJsaWMgc3RhdGljIGZ1bmMgYnVpbGRPcHRpb25hbDxDb250ZW50OiBWaWV3PihfIGNvbXBvbmVudDogQ29udGVudD8pIC0+IENvbnRlbnQ/IHsKICAgICAgICBjb21wb25lbnQKICAgIH0KCiAgICBwdWJsaWMgc3RhdGljIGZ1bmMgYnVpbGRFaXRoZXI8VHJ1ZUNvbnRlbnQ6IFZpZXcsIEZhbHNlQ29udGVudDogVmlldz4oCiAgICAgICAgZmlyc3QgY29tcG9uZW50OiBUcnVlQ29udGVudAogICAgKSAtPiBfQ0JDb25kaXRpb25hbENvbnRlbnQ8VHJ1ZUNvbnRlbnQsIEZhbHNlQ29udGVudD4gewogICAgICAgIC5maXJzdChjb21wb25lbnQpCiAgICB9CgogICAgcHVibGljIHN0YXRpYyBmdW5jIGJ1aWxkRWl0aGVyPFRydWVDb250ZW50OiBWaWV3LCBGYWxzZUNvbnRlbnQ6IFZpZXc+KAogICAgICAgIHNlY29uZCBjb21wb25lbnQ6IEZhbHNlQ29udGVudAogICAgKSAtPiBfQ0JDb25kaXRpb25hbENvbnRlbnQ8VHJ1ZUNvbnRlbnQsIEZhbHNlQ29udGVudD4gewogICAgICAgIC5zZWNvbmQoY29tcG9uZW50KQogICAgfQoKICAgIHB1YmxpYyBzdGF0aWMgZnVuYyBidWlsZEFycmF5PENvbnRlbnQ6IFZpZXc+KF8gY29tcG9uZW50czogW0NvbnRlbnRdKSAtPiBBbnlWaWV3IHsKICAgICAgICBBbnlWaWV3KAogICAgICAgICAgICBGb3JFYWNoKGNvbXBvbmVudHMuaW5kaWNlcywgaWQ6IFxcLnNlbGYpIHsgaW5kZXggaW4KICAgICAgICAgICAgICAgIGNvbXBvbmVudHNbaW5kZXhdCiAgICAgICAgICAgIH0KICAgICAgICApCiAgICB9CgogICAgcHVibGljIHN0YXRpYyBmdW5jIGJ1aWxkTGltaXRlZEF2YWlsYWJpbGl0eTxDb250ZW50OiBWaWV3PihfIGNvbXBvbmVudDogQ29udGVudCkgLT4gQW55VmlldyB7CiAgICAgICAgQW55Vmlldyhjb21wb25lbnQpCiAgICB9Cn0KJycnKQpwcmludCgid3JvdGU6IFNoYXJlZC9PYmplY3RzL0NvbnRlbnRCdWlsZGVyLnN3aWZ0IikKCiMgM2UpIE1lZGlhUGxheWJhY2tQcmVmZXJlbmNlczogYXZvaWQgbmFtZSBzaGFkb3dpbmcgYmV0d2VlbiBsb2NhbCBgcHJlZmVycmVkQXVkaW9gCiMgYW5kIHRoZSBtZXRob2Qgb2YgdGhlIHNhbWUgbmFtZSAoU3dpZnQgNi4zIGZhaWxzIGRpYWdub3N0aWMgb24gdGhlIGNsb3N1cmUpCm1wcCA9IHJlcG8gLyAiU2hhcmVkL09iamVjdHMvTWVkaWFQbGF5ZXJNYW5hZ2VyL01lZGlhUGxheWJhY2tQcmVmZXJlbmNlcy5zd2lmdCIKaWYgbXBwLmV4aXN0cygpOgogICAgdCA9IG1wcC5yZWFkX3RleHQoKQogICAgb2xkID0gImxldCBwcmVmZXJyZWRBdWRpbyA9IGRlZmF1bHRBdWRpby5mbGF0TWFwIHsgcHJlZmVycmVkQXVkaW8oaW46IGF1ZGlvU3RyZWFtcywgZGVmYXVsdDogJDApIH0iCiAgICBuZXcgPSAibGV0IHByZWZlcnJlZEF1ZGlvID0gZGVmYXVsdEF1ZGlvLmZsYXRNYXAgeyBzZWxmLnByZWZlcnJlZEF1ZGlvKGluOiBhdWRpb1N0cmVhbXMsIGRlZmF1bHQ6ICQwKSB9IgogICAgaWYgb2xkIGluIHQ6CiAgICAgICAgbXBwLndyaXRlX3RleHQodC5yZXBsYWNlKG9sZCwgbmV3KSkKICAgICAgICBwcmludCgicGF0Y2hlZDogTWVkaWFQbGF5YmFja1ByZWZlcmVuY2VzLnN3aWZ0IikKICAgIGVsc2U6CiAgICAgICAgcHJpbnQoIk1lZGlhUGxheWJhY2tQcmVmZXJlbmNlczogbm8gY2hhbmdlIG5lZWRlZCIpCgo= | base64 -d > /tmp/patch_dep.py
+          echo aW1wb3J0IG9zCmltcG9ydCBwYXRobGliCmltcG9ydCByZQoKQkFTRSA9IHBhdGhsaWIuUGF0aCgiZGQvU291cmNlUGFja2FnZXMvY2hlY2tvdXRzIikKCgpkZWYgcGF0Y2hfZmlsZShyZWwsIG9sZCwgbmV3LCBhbHJlYWR5X21hcmtlcj1Ob25lKToKICAgIHAgPSBCQVNFIC8gcmVsCiAgICBpZiBub3QgcC5leGlzdHMoKToKICAgICAgICBwcmludCgiTUlTU0lORzoiLCByZWwpCiAgICAgICAgcmV0dXJuCiAgICB0cnk6CiAgICAgICAgb3MuY2htb2QocC5wYXJlbnQsIDBvNzU1KQogICAgICAgIG9zLmNobW9kKHAsIDBvNjQ0KQogICAgZXhjZXB0IE9TRXJyb3IgYXMgZToKICAgICAgICBwcmludCgiY2htb2Qgd2FybjoiLCBlKQogICAgdCA9IHAucmVhZF90ZXh0KCkKICAgIGlmIG9sZCBpbiB0OgogICAgICAgIHAud3JpdGVfdGV4dCh0LnJlcGxhY2Uob2xkLCBuZXcsIDEpKQogICAgICAgIHByaW50KCJwYXRjaGVkOiIsIHJlbCkKICAgIGVsaWYgYWxyZWFkeV9tYXJrZXIgYW5kIGFscmVhZHlfbWFya2VyIGluIHQ6CiAgICAgICAgcHJpbnQoImFscmVhZHkgcGF0Y2hlZDoiLCByZWwpCiAgICBlbHNlOgogICAgICAgIHByaW50KCJQQVRURVJOIE5PVCBGT1VORDoiLCByZWwpCiAgICAgICAgcHJpbnQodFs6MTUwMF0pCgoKIyAxKSBNZWRpYUFjY2Vzc2liaWxpdHlLaXQgMC40LjAg4oCUIFN3aWZ0IDYgc3RyaWN0IGNvbmN1cnJlbmN5OiBjYXB0dXJlIG9mIE11dGV4IGluIEBNYWluQWN0b3IgVGFzawpwYXRjaF9maWxlKAogICAgIk1lZGlhQWNjZXNzaWJpbGl0eUtpdC9Tb3VyY2VzL01lZGlhQWNjZXNzaWJpbGl0eUtpdC9QcmVmZXJlbmNlVXBkYXRlcy5zd2lmdCIsCiAgICAnJycgICAgICAgIG9ic2VydmF0aW9uLndpdGhMb2NrIHsgdG9rZW4gaW4KICAgICAgICAgICAgdG9rZW4gPSBjZW50ZXIuYWRkT2JzZXJ2ZXIoZm9yTmFtZTogbmFtZSwgb2JqZWN0OiBuaWwsIHF1ZXVlOiBuaWwpIHsgXyBpbgogICAgICAgICAgICAgICAgVGFzayB7IEBNYWluQWN0b3IgaW4KICAgICAgICAgICAgICAgICAgICBndWFyZCBvYnNlcnZhdGlvbi53aXRoTG9jayh7ICQwICE9IG5pbCB9KSBlbHNlIHsgcmV0dXJuIH0KICAgICAgICAgICAgICAgICAgICBjb250aW51YXRpb24ueWllbGQocmVhZCgpKQogICAgICAgICAgICAgICAgfQogICAgICAgICAgICB9CiAgICAgICAgfScnJywKICAgICcnJyAgICAgICAgbGV0IGlzQWN0aXZlOiBAU2VuZGFibGUgKCkgLT4gQm9vbCA9IHsgb2JzZXJ2YXRpb24ud2l0aExvY2sgeyAkMCAhPSBuaWwgfSB9CiAgICAgICAgb2JzZXJ2YXRpb24ud2l0aExvY2sgeyB0b2tlbiBpbgogICAgICAgICAgICB0b2tlbiA9IGNlbnRlci5hZGRPYnNlcnZlcihmb3JOYW1lOiBuYW1lLCBvYmplY3Q6IG5pbCwgcXVldWU6IG5pbCkgeyBfIGluCiAgICAgICAgICAgICAgICBUYXNrIHsgQE1haW5BY3RvciBpbgogICAgICAgICAgICAgICAgICAgIGd1YXJkIGlzQWN0aXZlKCkgZWxzZSB7IHJldHVybiB9CiAgICAgICAgICAgICAgICAgICAgY29udGludWF0aW9uLnlpZWxkKHJlYWQoKSkKICAgICAgICAgICAgICAgIH0KICAgICAgICAgICAgfQogICAgICAgIH0nJycsCiAgICBhbHJlYWR5X21hcmtlcj0ibGV0IGlzQWN0aXZlOiBAU2VuZGFibGUgKCkgLT4gQm9vbCIsCikKCiMgMikgamVsbHlmaW4tc2RrLXN3aWZ0IDMuNC4wIOKAlCBYY29kZSAyNi42IC8gU3dpZnQgNi4zOiBgYW55IEVycm9yP2AgbXVzdCBiZSB3cml0dGVuIGAoYW55IEVycm9yKT9gCnBhdGNoX2ZpbGUoCiAgICAiamVsbHlmaW4tc2RrLXN3aWZ0L1NvdXJjZXMvSmVsbHlmaW5Tb2NrZXQvSmVsbHlmaW5Tb2NrZXQuc3dpZnQiLAogICAgInZhciBsYXN0RXJyb3I6IGFueSBFcnJvcj8iLAogICAgInZhciBsYXN0RXJyb3I6IChhbnkgRXJyb3IpPyIsCiAgICBhbHJlYWR5X21hcmtlcj0idmFyIGxhc3RFcnJvcjogKGFueSBFcnJvcik/IiwKKQoKCiMgMykgU3dpZnRmaW4gcmVwbyBzb3VyY2UgZml4ZXMgZm9yIGJ1aWxkaW5nIHdpdGggWGNvZGUgMjYuNiAvIGlPUyAyNi41IFNESwpyZXBvID0gcGF0aGxpYi5QYXRoKCJyZXBvIikKCiMgM2EpIGBhbnkgWD9gIC0+IGAoYW55IFgpP2AgKFN3aWZ0IDYuMyBpbiBYY29kZSAyNi42IHJlcXVpcmVzIHBhcmVudGhlc2VzKQpwYXQgPSByZS5jb21waWxlKHIiXGJhbnkgKFtBLVphLXpfXVtcdy5dKig/OjxbXjw+XG5dKj4pPylcPyIpCm5fdG90YWwgPSAwCmZvciBwIGluIHJlcG8ucmdsb2IoIiouc3dpZnQiKToKICAgIHQgPSBwLnJlYWRfdGV4dCgpCiAgICBudCwgbiA9IHBhdC5zdWJuKHIiKGFueSBcMSk/IiwgdCkKICAgIGlmIG46CiAgICAgICAgcC53cml0ZV90ZXh0KG50KQogICAgICAgIG5fdG90YWwgKz0gbgpwcmludCgiYW55LW9wdGlvbmFsIGZpeGVkOiIsIG5fdG90YWwpCgojIDNiKSBgc29tZSBQP2AgaW4gcGFyYW1ldGVyIHBvc2l0aW9uIGlzIHJlamVjdGVkIGJ5IFN3aWZ0IDYuMyB3aGVuIFAgaXMgbm90IGNsYXNzLWJvdW5kCmx0ID0gcmVwbyAvICJTd2lmdGZpbi9Db21wb25lbnRzL0xpc3RUaXRsZVNlY3Rpb24uc3dpZnQiCmlmIGx0LmV4aXN0cygpOgogICAgdCA9IGx0LnJlYWRfdGV4dCgpCiAgICBuID0gdC5jb3VudCgiZGVzY3JpcHRpb246IHNvbWUgV2l0aFRleHQ/ID0gbmlsIikKICAgIGx0LndyaXRlX3RleHQodC5yZXBsYWNlKCJkZXNjcmlwdGlvbjogc29tZSBXaXRoVGV4dD8gPSBuaWwiLCAiZGVzY3JpcHRpb246IChhbnkgV2l0aFRleHQpPyA9IG5pbCIpKQogICAgcHJpbnQoIkxpc3RUaXRsZVNlY3Rpb24gc29tZSBXaXRoVGV4dD8gZml4ZWQ6IiwgbikKCnNlcSA9IHJlcG8gLyAiU2hhcmVkL0V4dGVuc2lvbnMvU2VxdWVuY2Uuc3dpZnQiCmlmIHNlcS5leGlzdHMoKToKICAgIHQgPSBzZXEucmVhZF90ZXh0KCkKICAgIHQgPSB0LnJlcGxhY2UoCiAgICAgICAgImZ1bmMgY29tcGFjdGVkKHVzaW5nIGtleVBhdGg6IEtleVBhdGg8RWxlbWVudCwgc29tZSBBbnk/PikgLT4gW0VsZW1lbnRdIHsiLAogICAgICAgICJmdW5jIGNvbXBhY3RlZDxWYWx1ZT4odXNpbmcga2V5UGF0aDogS2V5UGF0aDxFbGVtZW50LCBWYWx1ZT8+KSAtPiBbRWxlbWVudF0geyIsCiAgICApCiAgICB0ID0gdC5yZXBsYWNlKAogICAgICAgICJmdW5jIHNvcnRlZCh1c2luZyBrZXlQYXRoOiBLZXlQYXRoPEVsZW1lbnQsIHNvbWUgQ29tcGFyYWJsZT8+KSAtPiBbRWxlbWVudF0geyIsCiAgICAgICAgImZ1bmMgc29ydGVkPFZhbHVlOiBDb21wYXJhYmxlPih1c2luZyBrZXlQYXRoOiBLZXlQYXRoPEVsZW1lbnQsIFZhbHVlPz4pIC0+IFtFbGVtZW50XSB7IiwKICAgICkKICAgIHNlcS53cml0ZV90ZXh0KHQpCiAgICBwcmludCgiU2VxdWVuY2Uuc3dpZnQgcGF0Y2hlZCIpCgojIDNjKSByZXNlcnZlZFJlZ2lvbnMoa2luZDopIGlzIGFuIGlPUyAyNy4xIFNESyBBUEk7IHNoaW0gaXQgZm9yIHRoZSBYY29kZSAyNiBTREsgYnVpbGQKbHYgPSByZXBvIC8gIlNoYXJlZC9WaWV3cy9WaWRlb1BsYXllci9Db250YWluZXIvVmlkZW9QbGF5ZXIrTGF5b3V0Vmlldy5zd2lmdCIKaWYgbHYuZXhpc3RzKCk6CiAgICB0ID0gbHYucmVhZF90ZXh0KCkKICAgIG9sZCA9ICJkaXZpc2lvbkZyYW1lcyA9IHJlc2VydmVkUmVnaW9ucyhraW5kOiAuZGl2aXNpb24pLm1hcChcXC5mcmFtZSkiCiAgICBpZiBvbGQgaW4gdDoKICAgICAgICBsdi53cml0ZV90ZXh0KHQucmVwbGFjZShvbGQsICJkaXZpc2lvbkZyYW1lcyA9IFtdIC8vIHNoaW06IHJlc2VydmVkUmVnaW9ucyhraW5kOikgbmVlZHMgaU9TIDI3LjEgU0RLIikpCiAgICAgICAgcHJpbnQoInBhdGNoZWQ6IFZpZGVvUGxheWVyK0xheW91dFZpZXcuc3dpZnQiKQogICAgZWxzZToKICAgICAgICBwcmludCgiYWxyZWFkeSBwYXRjaGVkIG9yIG1pc3Npbmc6IExheW91dFZpZXciKQoKIyAzZCkgQENvbnRlbnRCdWlsZGVyOiBTd2lmdFVJIHJlc3VsdCBidWlsZGVyIG5ldyBpbiB0aGUgaU9TIDI3IFNESzsgcHJvdmlkZSBhCiMgVmlld0J1aWxkZXItZXF1aXZhbGVudCwgcHVibGljIHNoaW0gKHVzZWQgZnJvbSBAaW5saW5hYmxlIGNvZGUpIHNvIHRoZSBhcHAKIyBjb21waWxlcyB3aXRoIHRoZSBpT1MgMjYgU0RLLgpjYiA9IHJlcG8gLyAiU2hhcmVkL09iamVjdHMvQ29udGVudEJ1aWxkZXIuc3dpZnQiCl9uZWVkc19jYiA9IEZhbHNlCmZvciBwIGluIHJlcG8ucmdsb2IoIiouc3dpZnQiKToKICAgIHRyeToKICAgICAgICBpZiAiQENvbnRlbnRCdWlsZGVyIiBpbiBwLnJlYWRfdGV4dCgpOgogICAgICAgICAgICBfbmVlZHNfY2IgPSBUcnVlCiAgICAgICAgICAgIGJyZWFrCiAgICBleGNlcHQgRXhjZXB0aW9uOgogICAgICAgIHBhc3MKaWYgbm90IF9uZWVkc19jYjoKICAgIHByaW50KCJDb250ZW50QnVpbGRlciBzaGltIG5vdCBuZWVkZWQiKQplbHNlOgogICAgY2Iud3JpdGVfdGV4dCgnJycvLwovLyBDb250ZW50QnVpbGRlciDigJQgY29tcGF0aWJpbGl0eSBzaGltIGZvciBidWlsZGluZyB3aXRoIHRoZSBpT1MgMjYgU0RLLgovLwoKaW1wb3J0IFN3aWZ0VUkKCnB1YmxpYyBlbnVtIF9DQkNvbmRpdGlvbmFsQ29udGVudDxUcnVlQ29udGVudDogVmlldywgRmFsc2VDb250ZW50OiBWaWV3PjogVmlldyB7CgogICAgY2FzZSBmaXJzdChUcnVlQ29udGVudCkKICAgIGNhc2Ugc2Vjb25kKEZhbHNlQ29udGVudCkKCiAgICBwdWJsaWMgdmFyIGJvZHk6IHNvbWUgVmlldyB7CiAgICAgICAgc3dpdGNoIHNlbGYgewogICAgICAgIGNhc2UgbGV0IC5maXJzdChjb250ZW50KToKICAgICAgICAgICAgY29udGVudAogICAgICAgIGNhc2UgbGV0IC5zZWNvbmQoY29udGVudCk6CiAgICAgICAgICAgIGNvbnRlbnQKICAgICAgICB9CiAgICB9Cn0KCkByZXN1bHRCdWlsZGVyCnB1YmxpYyBzdHJ1Y3QgQ29udGVudEJ1aWxkZXIgewoKICAgIHB1YmxpYyBzdGF0aWMgZnVuYyBidWlsZEJsb2NrKCkgLT4gRW1wdHlWaWV3IHsKICAgICAgICBFbXB0eVZpZXcoKQogICAgfQoKICAgIHB1YmxpYyBzdGF0aWMgZnVuYyBidWlsZEJsb2NrPENvbnRlbnQ6IFZpZXc+KF8gY29udGVudDogQ29udGVudCkgLT4gQ29udGVudCB7CiAgICAgICAgY29udGVudAogICAgfQoKICAgIHB1YmxpYyBzdGF0aWMgZnVuYyBidWlsZEJsb2NrPGVhY2ggQ29udGVudDogVmlldz4oXyBjb250ZW50OiByZXBlYXQgZWFjaCBDb250ZW50KSAtPiBUdXBsZVZpZXc8KHJlcGVhdCBlYWNoIENvbnRlbnQpPiB7CiAgICAgICAgVHVwbGVWaWV3KChyZXBlYXQgZWFjaCBjb250ZW50KSkKICAgIH0KCiAgICBwdWJsaWMgc3RhdGljIGZ1bmMgYnVpbGRFeHByZXNzaW9uPENvbnRlbnQ6IFZpZXc+KF8gZXhwcmVzc2lvbjogQ29udGVudCkgLT4gQ29udGVudCB7CiAgICAgICAgZXhwcmVzc2lvbgogICAgfQoKICAgIHB1YmxpYyBzdGF0aWMgZnVuYyBidWlsZE9wdGlvbmFsPENvbnRlbnQ6IFZpZXc+KF8gY29tcG9uZW50OiBDb250ZW50PykgLT4gQ29udGVudD8gewogICAgICAgIGNvbXBvbmVudAogICAgfQoKICAgIHB1YmxpYyBzdGF0aWMgZnVuYyBidWlsZEVpdGhlcjxUcnVlQ29udGVudDogVmlldywgRmFsc2VDb250ZW50OiBWaWV3PigKICAgICAgICBmaXJzdCBjb21wb25lbnQ6IFRydWVDb250ZW50CiAgICApIC0+IF9DQkNvbmRpdGlvbmFsQ29udGVudDxUcnVlQ29udGVudCwgRmFsc2VDb250ZW50PiB7CiAgICAgICAgLmZpcnN0KGNvbXBvbmVudCkKICAgIH0KCiAgICBwdWJsaWMgc3RhdGljIGZ1bmMgYnVpbGRFaXRoZXI8VHJ1ZUNvbnRlbnQ6IFZpZXcsIEZhbHNlQ29udGVudDogVmlldz4oCiAgICAgICAgc2Vjb25kIGNvbXBvbmVudDogRmFsc2VDb250ZW50CiAgICApIC0+IF9DQkNvbmRpdGlvbmFsQ29udGVudDxUcnVlQ29udGVudCwgRmFsc2VDb250ZW50PiB7CiAgICAgICAgLnNlY29uZChjb21wb25lbnQpCiAgICB9CgogICAgcHVibGljIHN0YXRpYyBmdW5jIGJ1aWxkQXJyYXk8Q29udGVudDogVmlldz4oXyBjb21wb25lbnRzOiBbQ29udGVudF0pIC0+IEFueVZpZXcgewogICAgICAgIEFueVZpZXcoCiAgICAgICAgICAgIEZvckVhY2goY29tcG9uZW50cy5pbmRpY2VzLCBpZDogXFwuc2VsZikgeyBpbmRleCBpbgogICAgICAgICAgICAgICAgY29tcG9uZW50c1tpbmRleF0KICAgICAgICAgICAgfQogICAgICAgICkKICAgIH0KCiAgICBwdWJsaWMgc3RhdGljIGZ1bmMgYnVpbGRMaW1pdGVkQXZhaWxhYmlsaXR5PENvbnRlbnQ6IFZpZXc+KF8gY29tcG9uZW50OiBDb250ZW50KSAtPiBBbnlWaWV3IHsKICAgICAgICBBbnlWaWV3KGNvbXBvbmVudCkKICAgIH0KfQonJycpCnByaW50KCJ3cm90ZTogU2hhcmVkL09iamVjdHMvQ29udGVudEJ1aWxkZXIuc3dpZnQiKQoKIyAzZikgT2xkIChYY29kZSAxNiBlcmEpIHByb2plY3RzIHJ1biBTd2lmdEdlbiAvIEFscGhhYmV0aXplIHNjcmlwdHMgYXMgYnVpbGQgcGhhc2VzCiMgd2hpY2ggaGFyZC1mYWlsIHdoZW4gc3dpZnRnZW4gaXMgbm90IGluc3RhbGxlZC4gTmV1dHJhbGl6ZSB0aGVtOiB0aGUgZ2VuZXJhdGVkCiMgU2hhcmVkL1N0cmluZ3MvU3RyaW5ncy5zd2lmdCBpcyBjb21taXR0ZWQgaW4gdGhlIHJlcG8uCnBieCA9IHJlcG8gLyAiU3dpZnRmaW4ueGNvZGVwcm9qL3Byb2plY3QucGJ4cHJvaiIKaWYgcGJ4LmV4aXN0cygpOgogICAgbGluZXMgPSBwYngucmVhZF90ZXh0KCkuc3BsaXRsaW5lcyhUcnVlKQogICAgb3V0ID0gW10KICAgIG5fbmV1dHJhbCA9IDAKICAgIGZvciBsaW5lIGluIGxpbmVzOgogICAgICAgIHMgPSBsaW5lLmxzdHJpcCgpCiAgICAgICAgaWYgcy5zdGFydHN3aXRoKCdzaGVsbFNjcmlwdCA9ICcpIGFuZCAoJ3N3aWZ0Z2VuJyBpbiBsaW5lIG9yICdBbHBoYWJldGl6ZVN0cmluZ3Muc3dpZnQnIGluIGxpbmUpOgogICAgICAgICAgICBpbmRlbnQgPSBsaW5lWzogbGVuKGxpbmUpIC0gbGVuKHMpXQogICAgICAgICAgICBvdXQuYXBwZW5kKGluZGVudCArICdzaGVsbFNjcmlwdCA9ICJleGl0IDAiO1xuJykKICAgICAgICAgICAgbl9uZXV0cmFsICs9IDEKICAgICAgICBlbHNlOgogICAgICAgICAgICBvdXQuYXBwZW5kKGxpbmUpCiAgICBpZiBuX25ldXRyYWw6CiAgICAgICAgcGJ4LndyaXRlX3RleHQoIiIuam9pbihvdXQpKQogICAgcHJpbnQoInBieHByb2ogc2NyaXB0IHBoYXNlcyBuZXV0cmFsaXplZDoiLCBuX25ldXRyYWwpCgojIGFuZCB0aGUgbWV0aG9kIG9mIHRoZSBzYW1lIG5hbWUgKFN3aWZ0IDYuMyBmYWlscyBkaWFnbm9zdGljIG9uIHRoZSBjbG9zdXJlKQptcHAgPSByZXBvIC8gIlNoYXJlZC9PYmplY3RzL01lZGlhUGxheWVyTWFuYWdlci9NZWRpYVBsYXliYWNrUHJlZmVyZW5jZXMuc3dpZnQiCmlmIG1wcC5leGlzdHMoKToKICAgIHQgPSBtcHAucmVhZF90ZXh0KCkKICAgIG9sZCA9ICJsZXQgcHJlZmVycmVkQXVkaW8gPSBkZWZhdWx0QXVkaW8uZmxhdE1hcCB7IHByZWZlcnJlZEF1ZGlvKGluOiBhdWRpb1N0cmVhbXMsIGRlZmF1bHQ6ICQwKSB9IgogICAgbmV3ID0gImxldCBwcmVmZXJyZWRBdWRpbyA9IGRlZmF1bHRBdWRpby5mbGF0TWFwIHsgc2VsZi5wcmVmZXJyZWRBdWRpbyhpbjogYXVkaW9TdHJlYW1zLCBkZWZhdWx0OiAkMCkgfSIKICAgIGlmIG9sZCBpbiB0OgogICAgICAgIG1wcC53cml0ZV90ZXh0KHQucmVwbGFjZShvbGQsIG5ldykpCiAgICAgICAgcHJpbnQoInBhdGNoZWQ6IE1lZGlhUGxheWJhY2tQcmVmZXJlbmNlcy5zd2lmdCIpCiAgICBlbHNlOgogICAgICAgIHByaW50KCJNZWRpYVBsYXliYWNrUHJlZmVyZW5jZXM6IG5vIGNoYW5nZSBuZWVkZWQiKQoK | base64 -d > /tmp/patch_dep.py
           python3 /tmp/patch_dep.py
 
       - name: Archive Swiftfin (unsigned)
@@ -118,19 +152,19 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist" || true
           vtool -show-build "$APP/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")" | head -20 || true
-          rm -rf out/Payload out/Swiftfin-1.7.2-unsigned.ipa
+          rm -rf out/Payload "out/Swiftfin-${REF}-unsigned.ipa"
           mkdir -p out/Payload
           cp -R "$APP" out/Payload/
-          cd out && zip -qry Swiftfin-1.7.2-unsigned.ipa Payload
-          ls -lh Swiftfin-1.7.2-unsigned.ipa
-          shasum -a 256 Swiftfin-1.7.2-unsigned.ipa | tee /tmp/sha.txt
+          cd out && zip -qry "Swiftfin-${REF}-unsigned.ipa" Payload
+          ls -lh "Swiftfin-${REF}-unsigned.ipa"
+          shasum -a 256 "Swiftfin-${REF}-unsigned.ipa" | tee /tmp/sha.txt
 
       - name: Upload IPA artifact
         if: steps.package.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: Swiftfin-1.7.2-unsigned-ipa
-          path: out/Swiftfin-1.7.2-unsigned.ipa
+          name: Swiftfin-${{ env.REF }}-unsigned-ipa
+          path: out/Swiftfin-${{ env.REF }}-unsigned.ipa
           retention-days: 7
 
       - name: Mirror IPA to fast CDN
@@ -139,7 +173,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          F=out/Swiftfin-1.7.2-unsigned.ipa
+          F="out/Swiftfin-${REF}-unsigned.ipa"
           {
             echo "### IPA mirrors"
             echo "sha256: $(cat /tmp/sha.txt | awk '{print $1}')"
@@ -154,9 +188,9 @@ jobs:
               echo
             fi
             # filebin
-            BIN="swiftfin172-$(date +%s)"
-            curl -sS --max-time 900 -X POST --data-binary "@$F" -H "filename: Swiftfin-1.7.2-unsigned.ipa" -H "bin: $BIN" https://filebin.net/ || true
-            echo "filebin: https://filebin.net/$BIN/Swiftfin-1.7.2-unsigned.ipa"
+            BIN="swiftfin${REF}-$(date +%s)"
+            curl -sS --max-time 900 -X POST --data-binary "@$F" -H "filename: Swiftfin-${REF}-unsigned.ipa" -H "bin: $BIN" https://filebin.net/ || true
+            echo "filebin: https://filebin.net/$BIN/Swiftfin-${REF}-unsigned.ipa"
             # catbox
             curl -sS --max-time 900 -F "reqtype=fileupload" -F "fileToUpload=@$F" https://catbox.moe/user/api.php || true
             echo
