@@ -67,7 +67,7 @@ jobs:
         id: sp-cache
         uses: actions/cache/restore@v4
         with:
-          path: sp
+          path: dd/SourcePackages
           key: swiftfin-sp-v1-${{ hashFiles('repo/Swiftfin.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
       - name: Resolve Swift packages
@@ -76,15 +76,15 @@ jobs:
           set -o pipefail
           xcodebuild -resolvePackageDependencies \
             -project repo/Swiftfin.xcodeproj -scheme Swiftfin \
-            -clonedSourcePackagesPath "$GITHUB_WORKSPACE/sp" \
+            -derivedDataPath "$GITHUB_WORKSPACE/dd" \
             -skipMacroValidation 2>&1 | tee /tmp/resolve.log | tail -40
-          ls "$GITHUB_WORKSPACE/sp" || true
+          ls "$GITHUB_WORKSPACE/dd/SourcePackages" || true
 
       - name: Save Swift packages
         if: steps.sp-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          path: sp
+          path: dd/SourcePackages
           key: ${{ steps.sp-cache.outputs.cache-primary-key }}
 
       - name: Archive Swiftfin (unsigned)
@@ -96,9 +96,8 @@ jobs:
             -project repo/Swiftfin.xcodeproj -scheme Swiftfin -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath "$GITHUB_WORKSPACE/out/Swiftfin.xcarchive" \
-            -clonedSourcePackagesPath "$GITHUB_WORKSPACE/sp" \
+            -derivedDataPath "$GITHUB_WORKSPACE/dd" \
             -skipMacroValidation \
-            -disableAutomaticPackageResolution \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             2>&1 | tee /tmp/build.log
 
