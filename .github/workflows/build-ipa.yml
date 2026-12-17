@@ -87,6 +87,38 @@ jobs:
           path: dd/SourcePackages
           key: ${{ steps.sp-cache.outputs.cache-primary-key }}
 
+      - name: Patch MediaAccessibilityKit for Xcode 26 compiler
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("dd/SourcePackages/checkouts/MediaAccessibilityKit/Sources/MediaAccessibilityKit/PreferenceUpdates.swift")
+          t = p.read_text()
+          old = '''        observation.withLock { token in
+            token = center.addObserver(forName: name, object: nil, queue: nil) { _ in
+                Task { @MainActor in
+                    guard observation.withLock({ $0 != nil }) else { return }
+                    continuation.yield(read())
+                }
+            }
+        }'''
+          new = '''        let isActive: @Sendable () -> Bool = { observation.withLock { $0 != nil } }
+        observation.withLock { token in
+            token = center.addObserver(forName: name, object: nil, queue: nil) { _ in
+                Task { @MainActor in
+                    guard isActive() else { return }
+                    continuation.yield(read())
+                }
+            }
+        }'''
+          if old in t:
+              p.write_text(t.replace(old, new))
+              print("patched MediaAccessibilityKit PreferenceUpdates.swift")
+          else:
+              print("pattern not found; current file:")
+              print(t)
+          PY
+
       - name: Archive Swiftfin (unsigned)
         shell: bash
         run: |
